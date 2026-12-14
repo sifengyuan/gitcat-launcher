@@ -2,7 +2,7 @@
   "name": "gitcat-launcher",
   "displayName": "GitCat Launcher",
   "description": "状态栏一键启动 / 打开 GitCat；无 CLI 时自动 npx，可全局安装加速",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "publisher": "sifengyuan",
   "repository": {
   "type": "git",
