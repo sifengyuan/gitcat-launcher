@@ -1,0 +1,9 @@
+.DS_Store
+node_modules/
+*.vsix
+.vscode-test/
+out/
+dist/
+*.log
+.idea/
+.vscode/

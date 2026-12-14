@@ -1,0 +1,66 @@
+{
+  "name": "gitcat-launcher",
+  "displayName": "GitCat",
+  "description": "状态栏一键启动 / 打开 GitCat；无 CLI 时自动 npx，可全局安装加速",
+  "version": "0.1.5",
+  "publisher": "sifengyuan",
+  "repository": {
+  "type": "git",
+  "url": "https://github.com/sifengyuan/gitcat-launcher"
+  },
+  "license": "MIT",
+  "icon": "icon.png",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "keywords": [
+    "gitcat",
+    "git-cat",
+    "simple browser",
+    "local server"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "gitcat.menu",
+        "title": "GitCat: Menu"
+      },
+      {
+        "command": "gitcat.open",
+        "title": "GitCat: Open in Editor"
+      },
+      {
+        "command": "gitcat.close",
+        "title": "GitCat: Stop Server"
+      },
+      {
+        "command": "gitcat.installCli",
+        "title": "GitCat: Install CLI Globally"
+      }
+    ],
+    "configuration": {
+      "title": "GitCat",
+      "properties": {
+        "gitcat.port": {
+          "type": "number",
+          "default": 56488,
+          "minimum": 1,
+          "maximum": 65535,
+          "description": "GitCat 本地服务端口"
+        },
+        "gitcat.autoUpdate": {
+          "type": "boolean",
+          "default": true,
+          "description": "已全局安装 CLI 时，最多每 24 小时检查并升级一次"
+        }
+      }
+    }
+  }
+}
