@@ -25,6 +25,12 @@
     "onStartupFinished"
   ],
   "main": "./extension.js",
+  "scripts": {
+    "tag": "bash scripts/bump-tag.sh patch",
+    "tag:minor": "bash scripts/bump-tag.sh minor",
+    "tag:major": "bash scripts/bump-tag.sh major",
+    "tag:local": "bash scripts/bump-tag.sh patch --no-push"
+  },
   "contributes": {
     "commands": [
       {
