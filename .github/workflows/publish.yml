@@ -37,14 +37,7 @@ jobs:
         run: npx --yes @vscode/vsce package --allow-missing-repository
 
       - name: Publish to VS Code Marketplace
-        env:
-          VSCE_PAT: ${{ secrets.VSCE_PAT }}
-        run: |
-          if [ -z "$VSCE_PAT" ]; then
-            echo "Missing secret VSCE_PAT"
-            exit 1
-          fi
-          npx --yes @vscode/vsce publish --packagePath ./*.vsix -p "$VSCE_PAT"
+        run: npx --yes @vscode/vsce publish --packagePath ./*.vsix --oidc --allow-missing-repository
 
       - name: Publish to Open VSX
         run: npx --yes ovsx publish ./*.vsix --trusted-publishing
