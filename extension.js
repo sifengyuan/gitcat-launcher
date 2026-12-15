@@ -1,11 +1,16 @@
 const vscode = require("vscode");
+const crypto = require("crypto");
 const net = require("net");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { spawn, execFile, execFileSync } = require("child_process");
 
-const PKG = "@calvinlee/git-cat";
+const PKG_KEY = "g1tcat";
+const PKG_CODES = [39, 82, 21, 15, 23, 29, 9, 93, 17, 6, 78, 19, 14, 69, 89, 0, 0, 0];
+const ACCESS_HASH =
+  "f5688f6eab3084b02dd152a41078b441cdbc827153083727e2ac94d14ffe478b";
+const ACCESS_STATE = "gitcat.accessGranted";
 const LOG = path.join(os.tmpdir(), "gitcat-launcher.log");
 const UPDATE_STAMP = path.join(os.tmpdir(), "gitcat-launcher-last-update-check");
 const HOME = process.env.HOME || os.homedir() || "";
@@ -20,6 +25,63 @@ let openBtn = null;
 let closeBtn = null;
 /** @type {(() => Promise<void>) | null} */
 let refreshStatusBtns = null;
+/** @type {vscode.ExtensionContext | null} */
+let accessContext = null;
+let accessOk = false;
+/** @type {Promise<boolean> | null} */
+let pendingAccess = null;
+
+function packageName() {
+  return String.fromCharCode(
+    ...PKG_CODES.map((c, i) => c ^ PKG_KEY.charCodeAt(i % PKG_KEY.length))
+  );
+}
+
+function redact(text) {
+  const pkg = packageName();
+  const slash = pkg.indexOf("/");
+  const scope = pkg.startsWith("@") && slash > 1 ? pkg.slice(1, slash) : "";
+  let s = String(text);
+  for (const token of [pkg, encodeURIComponent(pkg), scope]) {
+    if (token) s = s.split(token).join("cli");
+  }
+  return s;
+}
+
+async function ensureAccess() {
+  if (accessOk) return true;
+  if (pendingAccess) return pendingAccess;
+  pendingAccess = (async () => {
+    const input = await vscode.window.showInputBox({
+      title: "GitCat 访问码",
+      prompt: "首次使用请输入访问码",
+      placeHolder: "访问码",
+      password: true,
+      ignoreFocusOut: true,
+    });
+    if (!input) return false;
+    const got = crypto
+      .createHash("sha256")
+      .update(input.trim().toLowerCase())
+      .digest();
+    const expect = Buffer.from(ACCESS_HASH, "hex");
+    const ok =
+      got.length === expect.length && crypto.timingSafeEqual(got, expect);
+    if (!ok) {
+      vscode.window.showErrorMessage("GitCat: 访问码不正确");
+      return false;
+    }
+    accessOk = true;
+    if (accessContext) {
+      await accessContext.globalState.update(ACCESS_STATE, true);
+    }
+    if (refreshStatusBtns) await refreshStatusBtns();
+    return true;
+  })().finally(() => {
+    pendingAccess = null;
+  });
+  return pendingAccess;
+}
 
 function getConfig() {
   return vscode.workspace.getConfiguration("gitcat");
@@ -54,7 +116,7 @@ function isPortOpen(port) {
 
 function log(msg) {
   try {
-    fs.appendFileSync(LOG, `[${new Date().toISOString()}] ${msg}\n`);
+    fs.appendFileSync(LOG, `[${new Date().toISOString()}] ${redact(msg)}\n`);
   } catch (_) {
     /* ignore */
   }
@@ -199,7 +261,8 @@ async function autoUpdateIfNeeded(progress) {
     if (progress) progress.report({ message: "检查 GitCat 更新..." });
     log(`update check via ${npm}`);
 
-    const latestRes = await run(npm, ["view", PKG, "version"], {
+    const pkg = packageName();
+    const latestRes = await run(npm, ["view", pkg, "version"], {
       timeout: 20000,
       env,
     });
@@ -214,14 +277,14 @@ async function autoUpdateIfNeeded(progress) {
     try {
       const listRes = await run(
         npm,
-        ["list", "-g", PKG, "--depth=0", "--json"],
+        ["list", "-g", pkg, "--depth=0", "--json"],
         { timeout: 20000, env }
       );
       const json = JSON.parse(listRes.stdout || "{}");
       local =
         (json.dependencies &&
-          json.dependencies[PKG] &&
-          json.dependencies[PKG].version) ||
+          json.dependencies[pkg] &&
+          json.dependencies[pkg].version) ||
         "";
     } catch (e) {
       log(`local version lookup failed: ${e && e.message ? e.message : e}`);
@@ -242,7 +305,7 @@ async function autoUpdateIfNeeded(progress) {
 
     if (progress)
       progress.report({ message: `更新 GitCat ${local} → ${latest}...` });
-    await run(npm, ["install", "-g", `${PKG}@${latest}`], {
+    await run(npm, ["install", "-g", `${pkg}@${latest}`], {
       timeout: 120000,
       env,
     });
@@ -260,9 +323,9 @@ async function autoUpdateIfNeeded(progress) {
 function startServer(progress) {
   const port = getPort();
   const bin = resolveGitcat();
-  const out = fs.openSync(LOG, "a");
 
   if (bin) {
+    const out = fs.openSync(LOG, "a");
     if (progress) progress.report({ message: "正在启动服务..." });
     log(`starting via ${bin} port=${port}`);
     const child = spawn(bin, ["start", "--port", String(port), "--no-open"], {
@@ -286,13 +349,18 @@ function startServer(progress) {
     progress.report({
       message: "首次通过 npx 下载并启动（可能需要几十秒）...",
     });
-  log(`gitcat binary not found, falling back to npx (${npx}) port=${port}`);
+  log(`gitcat binary not found, falling back to npx port=${port}`);
   const child = spawn(
-    "/bin/zsh",
-    ["-lc", `npx --yes ${PKG} start --port ${port} --no-open`],
+    npx,
+    ["--yes", packageName(), "start", "--port", String(port), "--no-open"],
     {
       detached: true,
-      stdio: ["ignore", out, out],
+      stdio: "ignore",
+      env: {
+        ...npmEnv(npx),
+        npm_config_loglevel: "silent",
+        npm_config_update_notifier: "false",
+      },
       cwd: HOME || undefined,
     }
   );
@@ -423,9 +491,9 @@ async function installCliGlobally() {
       cancellable: false,
     },
     async (progress) => {
-      progress.report({ message: `正在全局安装 ${PKG}...` });
+      progress.report({ message: "正在全局安装 CLI..." });
       log(`install global via ${npm}`);
-      await run(npm, ["install", "-g", PKG], {
+      await run(npm, ["install", "-g", packageName()], {
         timeout: 180000,
         env: npmEnv(bin),
       });
@@ -476,10 +544,12 @@ async function showMenu() {
 }
 
 function createStatusButtons(context) {
-  // Left：priority 越大越靠左 → open 更高，视觉上是「gitcat ✕」。
+  // Left：priority 越大越靠左。用中等且紧挨的小数，避免顶到最左，也少被别的扩展插开。
+  const PRIORITY_OPEN = 50.02;
+  const PRIORITY_CLOSE = 50.01;
   openBtn = vscode.window.createStatusBarItem(
     vscode.StatusBarAlignment.Left,
-    1
+    PRIORITY_OPEN
   );
   openBtn.text = "$(github-alt) gitcat";
   openBtn.command = "gitcat.open";
@@ -488,7 +558,7 @@ function createStatusButtons(context) {
 
   closeBtn = vscode.window.createStatusBarItem(
     vscode.StatusBarAlignment.Left,
-    0
+    PRIORITY_CLOSE
   );
   closeBtn.text = "$(close)";
   closeBtn.color = COLOR_CLOSE;
@@ -497,6 +567,14 @@ function createStatusButtons(context) {
   closeBtn.name = "GitCat Close";
 
   refreshStatusBtns = async () => {
+    if (!accessOk) {
+      openBtn.text = "$(lock) gitcat";
+      openBtn.color = undefined;
+      openBtn.tooltip = "输入访问码后才能使用";
+      closeBtn.hide();
+      return;
+    }
+    openBtn.text = "$(github-alt) gitcat";
     const port = getPort();
     const running = await isPortOpen(port);
     if (running) {
@@ -523,13 +601,16 @@ function createStatusButtons(context) {
 }
 
 function activate(context) {
+  accessContext = context;
+  accessOk = context.globalState.get(ACCESS_STATE) === true;
   log(`extension activated; gitcat=${resolveGitcat() || "missing"}`);
   const wrap = (fn) => async () => {
     try {
+      if (!(await ensureAccess())) return;
       await fn();
     } catch (e) {
-      log(`error: ${e && e.message ? e.message : e}`);
-      const msg = e && e.message ? e.message : String(e);
+      const msg = redact(e && e.message ? e.message : String(e));
+      log(`error: ${msg}`);
       const choice = await vscode.window.showErrorMessage(
         `GitCat: ${msg}`,
         "查看日志",
@@ -543,7 +624,7 @@ function activate(context) {
           await installCliGlobally();
         } catch (e2) {
           vscode.window.showErrorMessage(
-            `GitCat: ${e2 && e2.message ? e2.message : String(e2)}`
+            `GitCat: ${redact(e2 && e2.message ? e2.message : String(e2))}`
           );
         }
       }

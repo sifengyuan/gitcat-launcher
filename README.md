@@ -1,12 +1,12 @@
 # GitCat Launcher
 
-在 Cursor / VS Code 状态栏一键启动并打开 [GitCat](https://www.npmjs.com/package/@calvinlee/git-cat)（`@calvinlee/git-cat`）。
+在 Cursor / VS Code 状态栏一键启动并打开 GitCat。首次使用需要输入访问码，验证通过后本机会记住。
 
 ## 功能
 
 - 状态栏 **gitcat**：启动（如未运行）并在编辑器内打开页面
 - 服务运行中：按钮变绿，右侧出现 **✕** 可关闭服务
-- 未安装 CLI 时自动 `npx --yes @calvinlee/git-cat`（首次可能较慢）
+- 未安装 CLI 时自动通过 npx 拉取并启动（首次可能较慢）
 - 命令 **GitCat: Install CLI Globally**：全局安装后启动更快
 - 可选自动检查全局 CLI 更新（默认每 24 小时最多一次）
 
@@ -32,7 +32,7 @@
 
 1. 探测端口是否已在听 → 是则直接打开页面  
 2. 优先使用本机 `gitcat`（nvm / volta / PATH）  
-3. 否则 `npx --yes @calvinlee/git-cat start --port <port> --no-open`  
+3. 否则通过 npx 拉取 CLI 并启动  
 4. 在编辑器内打开 `http://127.0.0.1:<port>`
 
 ## 日志
