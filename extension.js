@@ -30,6 +30,8 @@ let accessContext = null;
 let accessOk = false;
 /** @type {Promise<boolean> | null} */
 let pendingAccess = null;
+/** @type {Promise<void> | null} */
+let pendingOpen = null;
 
 function packageName() {
   return String.fromCharCode(
@@ -83,6 +85,19 @@ async function ensureAccess() {
   return pendingAccess;
 }
 
+async function resetAccess() {
+  accessOk = false;
+  pendingAccess = null;
+  if (accessContext) {
+    await accessContext.globalState.update(ACCESS_STATE, undefined);
+  }
+  if (refreshStatusBtns) await refreshStatusBtns();
+  vscode.window.showInformationMessage(
+    "GitCat: 已清除访问状态，下次使用需重新输入访问码"
+  );
+  log("access state cleared");
+}
+
 function getConfig() {
   return vscode.workspace.getConfiguration("gitcat");
 }
@@ -98,6 +113,10 @@ function getUrl() {
 
 function autoUpdateEnabled() {
   return getConfig().get("autoUpdate") !== false;
+}
+
+function preferGlobalInstall() {
+  return getConfig().get("preferGlobalInstall") !== false;
 }
 
 function isPortOpen(port) {
@@ -349,21 +368,24 @@ function startServer(progress) {
     progress.report({
       message: "首次通过 npx 下载并启动（可能需要几十秒）...",
     });
-  log(`gitcat binary not found, falling back to npx port=${port}`);
+  const out = fs.openSync(LOG, "a");
+  log(`gitcat binary not found, falling back to npx (${npx}) port=${port}`);
   const child = spawn(
     npx,
     ["--yes", packageName(), "start", "--port", String(port), "--no-open"],
     {
       detached: true,
-      stdio: "ignore",
+      stdio: ["ignore", out, out],
       env: {
         ...npmEnv(npx),
-        npm_config_loglevel: "silent",
         npm_config_update_notifier: "false",
       },
       cwd: HOME || undefined,
     }
   );
+  child.on("error", (e) => {
+    log(`npx spawn error: ${e && e.message ? e.message : e}`);
+  });
   child.unref();
   return "npx";
 }
@@ -378,6 +400,35 @@ async function waitForPort(timeoutMs) {
   return false;
 }
 
+async function ensureGlobalCli(progress) {
+  if (resolveGitcat()) return true;
+  if (!preferGlobalInstall()) return false;
+
+  const npm = resolveNpm(null);
+  if (!npm) {
+    log("preferGlobalInstall: npm not found, will fall back to npx");
+    return false;
+  }
+
+  if (progress) progress.report({ message: "正在全局安装 CLI..." });
+  log(`preferGlobalInstall: install via ${npm}`);
+  try {
+    await run(npm, ["install", "-g", packageName()], {
+      timeout: 180000,
+      env: npmEnv(null),
+    });
+  } catch (e) {
+    log(
+      `preferGlobalInstall failed: ${e && e.message ? e.message : e}; fallback npx`
+    );
+    return false;
+  }
+
+  const installed = resolveGitcat();
+  log(`preferGlobalInstall done: ${installed || "path not resolved yet"}`);
+  return !!installed;
+}
+
 async function ensureServer(progress) {
   const port = getPort();
   const alreadyUp = await isPortOpen(port);
@@ -389,11 +440,14 @@ async function ensureServer(progress) {
   }
 
   await autoUpdateIfNeeded(progress);
+  await ensureGlobalCli(progress);
   const mode = startServer(progress);
   // npx 首次下载可能较慢
   const timeoutMs = mode === "npx" ? 120000 : 60000;
   if (mode === "npx") {
     progress.report({ message: "等待 npx 拉起服务..." });
+  } else {
+    progress.report({ message: "等待服务就绪..." });
   }
   const ok = await waitForPort(timeoutMs);
   if (!ok) {
@@ -461,20 +515,29 @@ async function stopServer() {
 }
 
 async function openGitCat() {
-  log("gitcat.open invoked");
-  await vscode.window.withProgress(
-    {
-      location: vscode.ProgressLocation.Notification,
-      title: "GitCat",
-      cancellable: false,
-    },
-    async (progress) => {
-      await ensureServer(progress);
-      progress.report({ message: "在编辑器内打开..." });
-      await openInEditor();
-    }
-  );
-  if (refreshStatusBtns) await refreshStatusBtns();
+  if (pendingOpen) {
+    log("gitcat.open coalesced with in-flight open");
+    return pendingOpen;
+  }
+  pendingOpen = (async () => {
+    log("gitcat.open invoked");
+    await vscode.window.withProgress(
+      {
+        location: vscode.ProgressLocation.Notification,
+        title: "GitCat",
+        cancellable: false,
+      },
+      async (progress) => {
+        await ensureServer(progress);
+        progress.report({ message: "在编辑器内打开..." });
+        await openInEditor();
+      }
+    );
+    if (refreshStatusBtns) await refreshStatusBtns();
+  })().finally(() => {
+    pendingOpen = null;
+  });
+  return pendingOpen;
 }
 
 async function installCliGlobally() {
@@ -518,7 +581,11 @@ async function showMenu() {
     [
       {
         label: "$(link-external) 打开",
-        description: running ? "服务已在运行" : "未启动，将自动启动（无 CLI 时用 npx）",
+        description: running
+          ? "服务已在运行"
+          : preferGlobalInstall()
+            ? "未启动，无 CLI 时会先全局安装"
+            : "未启动，无 CLI 时用 npx",
         action: "open",
       },
       {
@@ -528,8 +595,17 @@ async function showMenu() {
       },
       {
         label: "$(cloud-download) 全局安装 CLI",
-        description: hasBin ? "已检测到 gitcat，可重新安装/升级" : "安装后启动更快，不必每次 npx",
+        description: hasBin
+          ? "已检测到 gitcat，可重新安装/升级"
+          : preferGlobalInstall()
+            ? "也可在设置里关闭自动全局安装"
+            : "安装后启动更快，不必每次 npx",
         action: "install",
+      },
+      {
+        label: "$(lock) 重置访问码",
+        description: "清除本机已通过状态，下次再问访问码",
+        action: "reset",
       },
     ],
     {
@@ -540,6 +616,7 @@ async function showMenu() {
   if (!pick) return;
   if (pick.action === "open") await openGitCat();
   else if (pick.action === "close") await stopServer();
+  else if (pick.action === "reset") await resetAccess();
   else await installCliGlobally();
 }
 
@@ -584,7 +661,9 @@ function createStatusButtons(context) {
       closeBtn.show();
     } else {
       openBtn.color = undefined;
-      openBtn.tooltip = "启动并打开 GitCat（无 CLI 时自动 npx）";
+      openBtn.tooltip = preferGlobalInstall()
+        ? "启动并打开 GitCat（无 CLI 时先全局安装）"
+        : "启动并打开 GitCat（无 CLI 时自动 npx）";
       closeBtn.hide();
     }
   };
@@ -639,6 +718,15 @@ function activate(context) {
       "gitcat.installCli",
       wrap(installCliGlobally)
     ),
+    vscode.commands.registerCommand("gitcat.resetAccess", async () => {
+      try {
+        await resetAccess();
+      } catch (e) {
+        vscode.window.showErrorMessage(
+          `GitCat: ${redact(e && e.message ? e.message : String(e))}`
+        );
+      }
+    }),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration("gitcat") && refreshStatusBtns) {
         refreshStatusBtns().catch(() => {});
