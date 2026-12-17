@@ -16,11 +16,15 @@
 2. 选择 **Extensions: Install from VSIX...**
 3. 选刚下载的文件，按提示 Reload
 
-### 方式二：直接下载 VSIX（当前 0.1.13）
+### 方式二：直接下载 VSIX
 
-https://open-vsx.org/api/sifengyuan/gitcat-launcher/0.1.13/file/sifengyuan.gitcat-launcher-0.1.13.vsix
+到 Open VSX 页面点 **Download**，或发布后用：
 
-下载后：`Cmd+Shift+P` → **Extensions: Install from VSIX...**
+https://open-vsx.org/api/sifengyuan/gitcat-launcher/latest  
+
+（打开 JSON 里的 `files.download` 链接）
+
+下载后：`Cmd+Shift+P` / `Ctrl+Shift+P` → **Extensions: Install from VSIX...**
 
 ### 方式三：命令行
 
@@ -28,10 +32,8 @@ https://open-vsx.org/api/sifengyuan/gitcat-launcher/0.1.13/file/sifengyuan.gitca
 # 按扩展 ID 安装（Cursor 能解析到 Open VSX 时）
 cursor --install-extension sifengyuan.gitcat-launcher
 
-# 或先下载再装
-curl -L -o gitcat-launcher.vsix \
-  "https://open-vsx.org/api/sifengyuan/gitcat-launcher/0.1.13/file/sifengyuan.gitcat-launcher-0.1.13.vsix"
-cursor --install-extension ./gitcat-launcher.vsix
+# Windows PowerShell 示例：先打开 Open VSX 页下载 .vsix，再：
+# cursor --install-extension .\gitcat-launcher-x.y.z.vsix
 ```
 
 ### VS Code 市场（仅 VS Code）
@@ -48,7 +50,8 @@ https://marketplace.visualstudio.com/items?itemName=sifengyuan.gitcat-launcher
 
 ## 依赖
 
-- 本机已安装 **Node.js**（含 `npm` / `npx`）
+- 本机已安装 **Node.js**（含 `npm` / `npx`），安装后**重启 Cursor**
+- 支持 macOS / Windows / Linux
 - 网络（首次安装 CLI 或 npx 时需拉包）
 
 ## 用法

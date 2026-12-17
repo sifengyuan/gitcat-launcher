@@ -13,11 +13,18 @@ const ACCESS_HASH =
 const ACCESS_STATE = "gitcat.accessGranted";
 const LOG = path.join(os.tmpdir(), "gitcat-launcher.log");
 const UPDATE_STAMP = path.join(os.tmpdir(), "gitcat-launcher-last-update-check");
-const HOME = process.env.HOME || os.homedir() || "";
+const IS_WIN = process.platform === "win32";
+const HOME =
+  process.env.USERPROFILE || process.env.HOME || os.homedir() || "";
 /** 自动检查更新的最小间隔（毫秒） */
 const UPDATE_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const COLOR_RUNNING = "#89d185";
 const COLOR_CLOSE = "#f14c4c";
+const EXE_EXTS = IS_WIN
+  ? ["", ".cmd", ".bat", ".exe", ".ps1"].concat(
+      (process.env.PATHEXT || "").split(";").filter(Boolean)
+    )
+  : [""];
 
 /** @type {vscode.StatusBarItem | null} */
 let openBtn = null;
@@ -141,72 +148,149 @@ function log(msg) {
   }
 }
 
-function listNvmGitcatBins() {
-  const versionsDir = path.join(HOME, ".nvm", "versions", "node");
-  if (!fs.existsSync(versionsDir)) return [];
-  return fs
-    .readdirSync(versionsDir)
-    .map((v) => path.join(versionsDir, v, "bin", "gitcat"))
-    .filter((p) => fs.existsSync(p))
-    .sort()
-    .reverse();
+function fileExists(p) {
+  try {
+    return !!(p && fs.existsSync(p));
+  } catch (_) {
+    return false;
+  }
 }
 
-function resolveGitcat() {
-  const candidates = [
+function resolveExisting(basePath) {
+  if (!basePath) return null;
+  if (fileExists(basePath)) return basePath;
+  if (!IS_WIN) return null;
+  const seen = new Set();
+  for (const ext of EXE_EXTS) {
+    const e = ext && !ext.startsWith(".") ? `.${ext}` : ext;
+    const candidate = `${basePath}${e}`;
+    if (seen.has(candidate)) continue;
+    seen.add(candidate);
+    if (fileExists(candidate)) return candidate;
+  }
+  return null;
+}
+
+function whichCommand(cmd) {
+  try {
+    if (IS_WIN) {
+      const out = execFileSync("where.exe", [cmd], {
+        encoding: "utf8",
+        timeout: 8000,
+        windowsHide: true,
+        env: process.env,
+      });
+      const first = String(out || "")
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .find(Boolean);
+      return first && fileExists(first) ? first : first || null;
+    }
+    for (const shell of ["/bin/zsh", "/bin/bash", "/bin/sh"]) {
+      if (!fileExists(shell)) continue;
+      try {
+        const out = execFileSync(shell, ["-lc", `command -v ${cmd}`], {
+          encoding: "utf8",
+          timeout: 5000,
+        }).trim();
+        if (out && fileExists(out)) return out;
+        if (out) return out;
+      } catch (_) {
+        /* try next shell */
+      }
+    }
+  } catch (_) {
+    /* ignore */
+  }
+  return null;
+}
+
+function siblingTool(binPath, tool) {
+  if (!binPath) return null;
+  return resolveExisting(path.join(path.dirname(binPath), tool));
+}
+
+function listNvmGitcatBins() {
+  const out = [];
+  const unixVersions = path.join(HOME, ".nvm", "versions", "node");
+  if (fileExists(unixVersions)) {
+    out.push(
+      ...fs
+        .readdirSync(unixVersions)
+        .map((v) => path.join(unixVersions, v, "bin", "gitcat"))
+        .sort()
+        .reverse()
+    );
+  }
+  // nvm-windows: NVM_SYMLINK usually points at current node bin dir
+  const nvmSymlink = process.env.NVM_SYMLINK;
+  if (nvmSymlink) out.push(path.join(nvmSymlink, "gitcat"));
+  const nvmHome = process.env.NVM_HOME;
+  if (nvmHome && fileExists(nvmHome)) {
+    try {
+      out.push(
+        ...fs
+          .readdirSync(nvmHome)
+          .filter((n) => /^v?\d+/.test(n))
+          .sort()
+          .reverse()
+          .map((v) => path.join(nvmHome, v, "gitcat"))
+      );
+    } catch (_) {
+      /* ignore */
+    }
+  }
+  return out;
+}
+
+function gitcatCandidates() {
+  const appData = process.env.APPDATA || "";
+  const localAppData = process.env.LOCALAPPDATA || "";
+  const programFiles = process.env.ProgramFiles || "C:\\Program Files";
+  return [
     ...listNvmGitcatBins(),
     path.join(HOME, ".volta", "bin", "gitcat"),
     path.join(HOME, ".local", "share", "fnm", "aliases", "default", "bin", "gitcat"),
     "/usr/local/bin/gitcat",
     "/opt/homebrew/bin/gitcat",
-  ];
-  for (const p of candidates) {
-    if (p && fs.existsSync(p)) return p;
+    appData ? path.join(appData, "npm", "gitcat") : "",
+    localAppData ? path.join(localAppData, "fnm", "aliases", "default", "gitcat") : "",
+    path.join(programFiles, "nodejs", "gitcat"),
+  ].filter(Boolean);
+}
+
+function resolveGitcat() {
+  for (const p of gitcatCandidates()) {
+    const hit = resolveExisting(p);
+    if (hit) return hit;
   }
-  try {
-    const which = execFileSync("/bin/zsh", ["-lc", "command -v gitcat"], {
-      encoding: "utf8",
-      timeout: 5000,
-    }).trim();
-    if (which && fs.existsSync(which)) return which;
-  } catch (_) {
-    /* ignore */
-  }
-  return null;
+  return whichCommand("gitcat");
 }
 
 function resolveNpm(gitcatBin) {
-  if (gitcatBin) {
-    const npmBeside = path.join(path.dirname(gitcatBin), "npm");
-    if (fs.existsSync(npmBeside)) return npmBeside;
-  }
-  try {
-    const which = execFileSync("/bin/zsh", ["-lc", "command -v npm"], {
-      encoding: "utf8",
-      timeout: 5000,
-    }).trim();
-    if (which) return which;
-  } catch (_) {
-    /* ignore */
-  }
-  return null;
+  return (
+    siblingTool(gitcatBin, "npm") ||
+    resolveExisting(path.join(process.env.ProgramFiles || "C:\\Program Files", "nodejs", "npm")) ||
+    (process.env.APPDATA
+      ? resolveExisting(path.join(process.env.APPDATA, "npm", "npm"))
+      : null) ||
+    whichCommand("npm")
+  );
 }
 
 function resolveNpx(gitcatBin) {
-  if (gitcatBin) {
-    const npxBeside = path.join(path.dirname(gitcatBin), "npx");
-    if (fs.existsSync(npxBeside)) return npxBeside;
-  }
-  try {
-    const which = execFileSync("/bin/zsh", ["-lc", "command -v npx"], {
-      encoding: "utf8",
-      timeout: 5000,
-    }).trim();
-    if (which) return which;
-  } catch (_) {
-    /* ignore */
-  }
-  return null;
+  return (
+    siblingTool(gitcatBin, "npx") ||
+    resolveExisting(path.join(process.env.ProgramFiles || "C:\\Program Files", "nodejs", "npx")) ||
+    (process.env.APPDATA
+      ? resolveExisting(path.join(process.env.APPDATA, "npm", "npx"))
+      : null) ||
+    whichCommand("npx")
+  );
+}
+
+function needsShell(cmd) {
+  return IS_WIN && /\.(cmd|bat|ps1)$/i.test(cmd || "");
 }
 
 function run(cmd, args, opts = {}) {
@@ -219,6 +303,8 @@ function run(cmd, args, opts = {}) {
         timeout: opts.timeout || 60000,
         env: opts.env || process.env,
         maxBuffer: 2 * 1024 * 1024,
+        shell: needsShell(cmd),
+        windowsHide: true,
       },
       (err, stdout, stderr) => {
         if (err) {
@@ -231,6 +317,23 @@ function run(cmd, args, opts = {}) {
       }
     );
   });
+}
+
+function spawnDetached(cmd, args, opts = {}) {
+  const out = opts.out;
+  const child = spawn(cmd, args, {
+    detached: true,
+    stdio: out ? ["ignore", out, out] : "ignore",
+    env: opts.env || process.env,
+    cwd: opts.cwd || HOME || undefined,
+    shell: needsShell(cmd) || IS_WIN,
+    windowsHide: true,
+  });
+  child.on("error", (e) => {
+    log(`spawn error (${cmd}): ${e && e.message ? e.message : e}`);
+  });
+  child.unref();
+  return child;
 }
 
 function shouldCheckUpdate() {
@@ -253,12 +356,14 @@ function touchUpdateStamp() {
 }
 
 function npmEnv(bin) {
-  return {
-    ...process.env,
-    PATH: bin
-      ? `${path.dirname(bin)}:${process.env.PATH || ""}`
-      : process.env.PATH,
-  };
+  const pathKey = IS_WIN && process.env.Path && !process.env.PATH ? "Path" : "PATH";
+  const current = process.env[pathKey] || process.env.PATH || process.env.Path || "";
+  const env = { ...process.env };
+  if (bin) {
+    env[pathKey] = `${path.dirname(bin)}${path.delimiter}${current}`;
+    env.PATH = env[pathKey];
+  }
+  return env;
 }
 
 async function autoUpdateIfNeeded(progress) {
@@ -347,20 +452,17 @@ function startServer(progress) {
     const out = fs.openSync(LOG, "a");
     if (progress) progress.report({ message: "正在启动服务..." });
     log(`starting via ${bin} port=${port}`);
-    const child = spawn(bin, ["start", "--port", String(port), "--no-open"], {
-      detached: true,
-      stdio: ["ignore", out, out],
+    spawnDetached(bin, ["start", "--port", String(port), "--no-open"], {
+      out,
       env: npmEnv(bin),
-      cwd: HOME || undefined,
     });
-    child.unref();
     return "bin";
   }
 
   const npx = resolveNpx(null);
   if (!npx) {
     throw new Error(
-      "未找到 gitcat / npx。请先安装 Node.js，或执行命令「GitCat: Install CLI Globally」"
+      "未找到 gitcat / npx。请先安装 Node.js（https://nodejs.org），安装后重启 Cursor，或执行命令「GitCat: Install CLI Globally」"
     );
   }
 
@@ -370,23 +472,17 @@ function startServer(progress) {
     });
   const out = fs.openSync(LOG, "a");
   log(`gitcat binary not found, falling back to npx (${npx}) port=${port}`);
-  const child = spawn(
+  spawnDetached(
     npx,
     ["--yes", packageName(), "start", "--port", String(port), "--no-open"],
     {
-      detached: true,
-      stdio: ["ignore", out, out],
+      out,
       env: {
         ...npmEnv(npx),
         npm_config_update_notifier: "false",
       },
-      cwd: HOME || undefined,
     }
   );
-  child.on("error", (e) => {
-    log(`npx spawn error: ${e && e.message ? e.message : e}`);
-  });
-  child.unref();
   return "npx";
 }
 
@@ -480,6 +576,31 @@ async function openInEditor() {
   log("fallback openExternal");
 }
 
+function killPortListeners(port) {
+  if (IS_WIN) {
+    execFileSync(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        `Get-NetTCPConnection -LocalPort ${port} -State Listen -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }`,
+      ],
+      { timeout: 10000, windowsHide: true }
+    );
+    return;
+  }
+  execFileSync(
+    "/bin/sh",
+    [
+      "-lc",
+      `pids=$(lsof -t -iTCP:${port} -sTCP:LISTEN 2>/dev/null); [ -n "$pids" ] && kill $pids 2>/dev/null || true`,
+    ],
+    { timeout: 5000 }
+  );
+}
+
 async function stopServer() {
   const port = getPort();
   if (!(await isPortOpen(port))) {
@@ -489,11 +610,7 @@ async function stopServer() {
     return;
   }
   try {
-    execFileSync(
-      "/bin/zsh",
-      ["-lc", `kill $(lsof -t -iTCP:${port} -sTCP:LISTEN) 2>/dev/null || true`],
-      { timeout: 5000 }
-    );
+    killPortListeners(port);
   } catch (e) {
     log(`stop kill failed: ${e && e.message ? e.message : e}`);
   }
@@ -507,9 +624,10 @@ async function stopServer() {
     }
     await new Promise((r) => setTimeout(r, 200));
   }
-  vscode.window.showWarningMessage(
-    `GitCat: 关闭超时，可手动执行 kill $(lsof -t -iTCP:${port} -sTCP:LISTEN)`
-  );
+  const hint = IS_WIN
+    ? `在 PowerShell 执行: Get-NetTCPConnection -LocalPort ${port} -State Listen | Stop-Process -Id {$_.OwningProcess} -Force`
+    : `kill $(lsof -t -iTCP:${port} -sTCP:LISTEN)`;
+  vscode.window.showWarningMessage(`GitCat: 关闭超时，可手动执行 ${hint}`);
   log("stop: timeout");
   if (refreshStatusBtns) await refreshStatusBtns();
 }
