@@ -1,5 +1,6 @@
 const vscode = require("vscode");
 const crypto = require("crypto");
+const http = require("http");
 const net = require("net");
 const fs = require("fs");
 const os = require("os");
@@ -116,6 +117,119 @@ function getPort() {
 
 function getUrl() {
   return `http://127.0.0.1:${getPort()}`;
+}
+
+function normalizeFsPath(p) {
+  if (!p) return "";
+  let out = path.resolve(String(p));
+  if (IS_WIN) out = out.toLowerCase();
+  // macOS / Windows 路径比较时去掉尾部斜杠
+  return out.replace(/[\\/]+$/, "");
+}
+
+function getCurrentWorkspacePath() {
+  const folders = vscode.workspace.workspaceFolders || [];
+  if (!folders.length) return "";
+  const active = vscode.window.activeTextEditor?.document?.uri;
+  if (active) {
+    const folder = vscode.workspace.getWorkspaceFolder(active);
+    if (folder) return folder.uri.fsPath;
+  }
+  return folders[0].uri.fsPath;
+}
+
+/**
+ * @param {string} method
+ * @param {string} pathname
+ * @param {object | null} [body]
+ * @returns {Promise<{ status: number, json: any }>}
+ */
+function apiRequest(method, pathname, body = null) {
+  const payload = body == null ? null : JSON.stringify(body);
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        hostname: "127.0.0.1",
+        port: getPort(),
+        path: pathname,
+        method,
+        headers: {
+          Accept: "*/*",
+          "x-gitcat-client": "1",
+          ...(payload
+            ? {
+                "Content-Type": "application/json",
+                "Content-Length": Buffer.byteLength(payload),
+              }
+            : {}),
+        },
+        timeout: 5000,
+      },
+      (res) => {
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => {
+          const text = Buffer.concat(chunks).toString("utf8");
+          let json = null;
+          if (text) {
+            try {
+              json = JSON.parse(text);
+            } catch (_) {
+              json = text;
+            }
+          }
+          resolve({ status: res.statusCode || 0, json });
+        });
+      }
+    );
+    req.on("timeout", () => {
+      req.destroy(new Error("request timeout"));
+    });
+    req.on("error", reject);
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+
+/** 按当前工作区路径匹配 GitCat 仓库并设为选中（失败不影响打开） */
+async function selectCurrentRepo() {
+  const workspacePath = getCurrentWorkspacePath();
+  if (!workspacePath) {
+    log("selectCurrentRepo: no workspace folder");
+    return;
+  }
+  const target = normalizeFsPath(workspacePath);
+  try {
+    const { status, json } = await apiRequest("GET", "/api/repos");
+    if (status < 200 || status >= 300) {
+      log(`selectCurrentRepo: GET /api/repos -> ${status}`);
+      return;
+    }
+    const repos = Array.isArray(json?.repos) ? json.repos : [];
+    const match = repos.find(
+      (r) => r && r.id && normalizeFsPath(r.path) === target
+    );
+    if (!match) {
+      log(`selectCurrentRepo: no match for ${target}`);
+      return;
+    }
+    if (json.last === match.id) {
+      log(`selectCurrentRepo: already selected ${match.id}`);
+      return;
+    }
+    const put = await apiRequest(
+      "PUT",
+      `/api/repos/${encodeURIComponent(match.id)}/selection`,
+      {}
+    );
+    if (put.status < 200 || put.status >= 300) {
+      log(`selectCurrentRepo: PUT selection -> ${put.status}`);
+      return;
+    }
+    log(`selectCurrentRepo: selected ${match.id} (${match.name || match.path})`);
+  } catch (e) {
+    log(`selectCurrentRepo failed: ${e && e.message ? e.message : e}`);
+  }
 }
 
 function autoUpdateEnabled() {
@@ -647,6 +761,8 @@ async function openGitCat() {
       },
       async (progress) => {
         await ensureServer(progress);
+        progress.report({ message: "同步当前仓库..." });
+        await selectCurrentRepo();
         progress.report({ message: "在编辑器内打开..." });
         await openInEditor();
       }
