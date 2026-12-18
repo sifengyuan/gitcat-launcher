@@ -191,7 +191,7 @@ function apiRequest(method, pathname, body = null) {
   });
 }
 
-/** 按当前工作区路径匹配 GitCat 仓库并设为选中（失败不影响打开） */
+/** 按当前工作区路径匹配 GitCat 仓库并设为选中；没有则先添加（失败不影响打开） */
 async function selectCurrentRepo() {
   const workspacePath = getCurrentWorkspacePath();
   if (!workspacePath) {
@@ -206,14 +206,32 @@ async function selectCurrentRepo() {
       return;
     }
     const repos = Array.isArray(json?.repos) ? json.repos : [];
-    const match = repos.find(
+    let match = repos.find(
       (r) => r && r.id && normalizeFsPath(r.path) === target
     );
+    let lastSelected = json?.last;
+
     if (!match) {
-      log(`selectCurrentRepo: no match for ${target}`);
-      return;
+      const added = await apiRequest("POST", "/api/repos", {
+        path: workspacePath,
+      });
+      if (added.status < 200 || added.status >= 300 || !added.json?.repo?.id) {
+        log(
+          `selectCurrentRepo: POST /api/repos -> ${added.status} ${JSON.stringify(
+            added.json
+          )}`
+        );
+        return;
+      }
+      match = added.json.repo;
+      log(
+        `selectCurrentRepo: ${
+          added.json.duplicate ? "duplicate" : "added"
+        } ${match.id} (${match.name || match.path})`
+      );
     }
-    if (json.last === match.id) {
+
+    if (lastSelected === match.id) {
       log(`selectCurrentRepo: already selected ${match.id}`);
       return;
     }
